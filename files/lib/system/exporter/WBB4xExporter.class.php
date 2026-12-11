@@ -3927,6 +3927,13 @@ final class WBB4xExporter extends AbstractExporter
      */
     public function countFilebaseFileAttachments()
     {
+        if ($this->hasFilebaseContentAttachments()) {
+            return $this->countFilebaseContentAttachments(
+                'com.woltlab.filebase.file.content',
+                'com.woltlab.filebase.file'
+            );
+        }
+
         return $this->countAttachments('com.woltlab.filebase.file');
     }
 
@@ -3938,6 +3945,18 @@ final class WBB4xExporter extends AbstractExporter
      */
     public function exportFilebaseFileAttachments($offset, $limit)
     {
+        if ($this->hasFilebaseContentAttachments()) {
+            $this->exportFilebaseContentAttachments(
+                'com.woltlab.filebase.file.content',
+                'com.woltlab.filebase.file',
+                'com.woltlab.filebase.file.attachment',
+                $offset,
+                $limit
+            );
+
+            return;
+        }
+
         $this->exportAttachments(
             'com.woltlab.filebase.file',
             'com.woltlab.filebase.file.attachment',
@@ -3951,6 +3970,13 @@ final class WBB4xExporter extends AbstractExporter
      */
     public function countFilebaseFileVersionAttachments()
     {
+        if ($this->hasFilebaseContentAttachments()) {
+            return $this->countFilebaseContentAttachments(
+                'com.woltlab.filebase.version.content',
+                'com.woltlab.filebase.version'
+            );
+        }
+
         return $this->countAttachments('com.woltlab.filebase.version');
     }
 
@@ -3962,12 +3988,182 @@ final class WBB4xExporter extends AbstractExporter
      */
     public function exportFilebaseFileVersionAttachments($offset, $limit)
     {
+        if ($this->hasFilebaseContentAttachments()) {
+            $this->exportFilebaseContentAttachments(
+                'com.woltlab.filebase.version.content',
+                'com.woltlab.filebase.version',
+                'com.woltlab.filebase.file.version.attachment',
+                $offset,
+                $limit
+            );
+
+            return;
+        }
+
         $this->exportAttachments(
             'com.woltlab.filebase.version',
             'com.woltlab.filebase.file.version.attachment',
             $offset,
             $limit
         );
+    }
+
+    /**
+     * Returns `true` if the attachments of the imported Filebase belong to the
+     * file and version contents.
+     *
+     * @since 6.3
+     */
+    private function hasFilebaseContentAttachments(): bool
+    {
+        return Package::compareVersion($this->getPackageVersion('com.woltlab.filebase'), '6.3.0 Alpha 1', '>=');
+    }
+
+    /**
+     * Counts the Filebase attachments that belong to a content and those that
+     * still belong to the file or version, because the attachment migration of
+     * Filebase 6.3 has not run in the imported system yet.
+     *
+     * @since 6.3
+     */
+    private function countFilebaseContentAttachments(string $contentObjectType, string $legacyObjectType): int
+    {
+        $sql = "SELECT  COUNT(*)
+                FROM    wcf" . $this->dbNo . "_attachment
+                WHERE   objectTypeID IN (?, ?)
+                    AND objectID IS NOT NULL
+                    AND fileID IS NOT NULL";
+        $statement = $this->database->prepareUnmanaged($sql);
+        $statement->execute([
+            $this->getObjectTypeID('com.woltlab.wcf.attachment.objectType', $contentObjectType),
+            $this->getObjectTypeID('com.woltlab.wcf.attachment.objectType', $legacyObjectType),
+        ]);
+
+        return $statement->fetchSingleColumn();
+    }
+
+    /**
+     * Exports the Filebase attachments counted by `countFilebaseContentAttachments()`.
+     * An attachment of a content is exported with the id of its file or version
+     * and the language code of the content.
+     *
+     * @param 'com.woltlab.filebase.file.content'|'com.woltlab.filebase.version.content' $contentObjectType
+     * @since 6.3
+     */
+    private function exportFilebaseContentAttachments(
+        string $contentObjectType,
+        string $legacyObjectType,
+        string $importer,
+        int $offset,
+        int $limit
+    ): void {
+        $contentObjectTypeID = $this->getObjectTypeID('com.woltlab.wcf.attachment.objectType', $contentObjectType);
+
+        $sql = "SELECT      attachmentID, objectTypeID, objectID, userID, downloads, lastDownloadTime, uploadTime, showOrder, fileID
+                FROM        wcf" . $this->dbNo . "_attachment
+                WHERE       objectTypeID IN (?, ?)
+                        AND objectID IS NOT NULL
+                        AND fileID IS NOT NULL
+                ORDER BY    attachmentID";
+        $statement = $this->database->prepareUnmanaged($sql, $limit, $offset);
+        $statement->execute([
+            $contentObjectTypeID,
+            $this->getObjectTypeID('com.woltlab.wcf.attachment.objectType', $legacyObjectType),
+        ]);
+        $attachments = $statement->fetchAll(\PDO::FETCH_ASSOC);
+        if ($attachments === []) {
+            return;
+        }
+
+        $contentIDs = [];
+        foreach ($attachments as $attachment) {
+            if ($attachment['objectTypeID'] === $contentObjectTypeID) {
+                $contentIDs[] = $attachment['objectID'];
+            }
+        }
+        $contents = $this->getFilebaseContents($contentObjectType, $contentIDs);
+        $files = $this->getFileLocations(\array_column($attachments, 'fileID'));
+
+        foreach ($attachments as $attachment) {
+            if (!isset($files[$attachment['fileID']])) {
+                continue;
+            }
+
+            $objectID = $attachment['objectID'];
+            $additionalData = [
+                'fileLocation' => $files[$attachment['fileID']]['location'],
+            ];
+            if ($attachment['objectTypeID'] === $contentObjectTypeID) {
+                $content = $contents[$attachment['objectID']] ?? null;
+                if ($content === null) {
+                    continue;
+                }
+
+                $objectID = $content['objectID'];
+                $additionalData['languageCode'] = $content['languageCode'];
+            }
+
+            $data = [
+                'objectID' => $objectID,
+                'userID' => $attachment['userID'] ?: null,
+                'filename' => $files[$attachment['fileID']]['filename'],
+                'downloads' => $attachment['downloads'],
+                'lastDownloadTime' => $attachment['lastDownloadTime'],
+                'uploadTime' => $attachment['uploadTime'],
+                'showOrder' => $attachment['showOrder'],
+            ];
+
+            ImportHandler::getInstance()
+                ->getImporter($importer)
+                ->import(
+                    $attachment['attachmentID'],
+                    $data,
+                    $additionalData
+                );
+        }
+    }
+
+    /**
+     * Returns the id of the file or version and the language code of each
+     * content, an empty string denotes a content without a language.
+     *
+     * @param 'com.woltlab.filebase.file.content'|'com.woltlab.filebase.version.content' $contentObjectType
+     * @param list<int> $contentIDs
+     * @return array<int, array{objectID: int, languageCode: string}>
+     * @since 6.3
+     */
+    private function getFilebaseContents(string $contentObjectType, array $contentIDs): array
+    {
+        if ($contentIDs === []) {
+            return [];
+        }
+
+        [$tableName, $contentIndexName, $objectIndexName] = match ($contentObjectType) {
+            'com.woltlab.filebase.file.content' => ['file_content', 'fileContentID', 'fileID'],
+            'com.woltlab.filebase.version.content' => ['file_version_content', 'versionContentID', 'versionID'],
+        };
+
+        $conditionBuilder = new PreparedStatementConditionBuilder();
+        $conditionBuilder->add("content.{$contentIndexName} IN (?)", [$contentIDs]);
+
+        $sql = "SELECT      content.{$contentIndexName} AS contentID, content.{$objectIndexName} AS objectID,
+                            language.languageCode
+                FROM        filebase" . $this->dbNo . "_{$tableName} content
+                LEFT JOIN   wcf" . $this->dbNo . "_language language
+                ON          language.languageID = content.languageID
+                " . $conditionBuilder;
+        $statement = $this->database->prepareUnmanaged($sql);
+        $statement->execute($conditionBuilder->getParameters());
+
+        $contents = [];
+        while ($row = $statement->fetchArray()) {
+            $contents[$row['contentID']] = [
+                'objectID' => $row['objectID'],
+                'languageCode' => $row['languageCode'] ?? '',
+            ];
+        }
+
+        return $contents;
     }
 
     /**
