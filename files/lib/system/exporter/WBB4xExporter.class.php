@@ -717,18 +717,45 @@ final class WBB4xExporter extends AbstractExporter
      */
     public function exportUserRanks($offset, $limit)
     {
-        $sql = "SELECT      *
-                FROM        wcf" . $this->dbNo . "_user_rank
-                ORDER BY    rankID";
+        // Since 6.3, the title is stored in the `*_l10n` table.
+        $hasL10n = Package::compareVersion($this->getPackageVersion('com.woltlab.wcf'), '6.3.0 Alpha 1', '>=');
+        if ($hasL10n) {
+            $columns = $this->getL10nSelect('wcf' . $this->dbNo . '_user_rank_l10n', 'rankTitle', 'rankID', 'user_rank') . " AS rankTitle,
+                            (
+                                SELECT  COUNT(*)
+                                FROM    wcf" . $this->dbNo . "_user_rank_l10n
+                                WHERE   rankID = user_rank.rankID
+                                    AND isPristine = 0
+                            ) AS modifiedTitles";
+        } else {
+            $columns = 'user_rank.rankTitle';
+        }
+
+        $sql = "SELECT      user_rank.*,
+                            {$columns}
+                FROM        wcf" . $this->dbNo . "_user_rank user_rank
+                ORDER BY    user_rank.rankID";
         $statement = $this->database->prepareUnmanaged($sql, $limit, $offset);
         $statement->execute();
         while ($row = $statement->fetchArray()) {
+            // The importer recognizes the unmodified default ranks by the name
+            // of their phrase and restores the title in all languages.
+            if (
+                $hasL10n
+                && $row['modifiedTitles'] === 0
+                && \preg_match('~^wcf\.user\.rank\.(administrator|moderator|user[0-5])$~', $row['l10nIdentifier'] ?? '')
+            ) {
+                $row['rankTitle'] = $row['l10nIdentifier'];
+            }
+
             $data = [
                 'groupID' => $row['groupID'],
                 'requiredPoints' => $row['requiredPoints'],
-                'rankTitle' => $row['rankTitle'],
+                'rankTitle' => $row['rankTitle'] ?? '',
                 'cssClassName' => $row['cssClassName'],
-                'rankImage' => $row['rankImage'],
+                // Since 6.3, the image is stored as a file, but the importer
+                // only supports filenames relative to `images/rank/`.
+                'rankImage' => $row['rankImage'] ?? '',
                 'repeatImage' => $row['repeatImage'],
                 'requiredGender' => $row['requiredGender'],
             ];
@@ -1363,13 +1390,24 @@ final class WBB4xExporter extends AbstractExporter
      */
     public function exportBoards($offset, $limit)
     {
-        $sql = "SELECT      *
-                FROM        wbb" . $this->dbNo . "_board
-                ORDER BY    parentID, position";
+        // Since 6.3, the texts are stored in the `*_l10n` table.
+        $columns = '';
+        $l10nValues = [];
+        if (Package::compareVersion($this->getPackageVersion('com.woltlab.wbb'), '6.3.0 Alpha 1', '>=')) {
+            foreach (['title', 'description', 'metaDescription'] as $columnName) {
+                $columns .= ', ' . $this->getL10nSelect('wbb' . $this->dbNo . '_board_l10n', $columnName, 'boardID', 'board') . " AS {$columnName}";
+            }
+            $l10nValues = $this->getBoardL10nValues();
+        }
+
+        $sql = "SELECT      board.*{$columns}
+                FROM        wbb" . $this->dbNo . "_board board
+                ORDER BY    board.parentID, board.position";
         $statement = $this->database->prepareUnmanaged($sql);
         $statement->execute();
         $i18nValues = [];
         while ($row = $statement->fetchArray()) {
+            $row['i18n'] = $l10nValues[$row['boardID']] ?? [];
             $row['title'] = $row['title'] ?? '';
             $row['description'] = $row['description'] ?? '';
 
@@ -1387,7 +1425,6 @@ final class WBB4xExporter extends AbstractExporter
         if (!empty($i18nValues)) {
             foreach ($this->boardCache as &$boards) {
                 foreach ($boards as &$board) {
-                    $board['i18n'] = [];
                     if (isset($i18nValues[$board['title']])) {
                         $board['i18n']['title'] = $i18nValues[$board['title']];
                     }
@@ -1401,6 +1438,38 @@ final class WBB4xExporter extends AbstractExporter
         }
 
         $this->exportBoardsRecursively();
+    }
+
+    /**
+     * Returns the values of multilingual boards by board id, column and the id
+     * of the matching language in this system.
+     *
+     * @return array<int, array<string, array<int, string>>>
+     */
+    private function getBoardL10nValues(): array
+    {
+        $sql = "SELECT      l10n.boardID, l10n.title, l10n.description, l10n.metaDescription, language.languageCode
+                FROM        wbb" . $this->dbNo . "_board_l10n l10n
+                INNER JOIN  wcf" . $this->dbNo . "_language language
+                ON          language.languageID = l10n.languageID";
+        $statement = $this->database->prepareUnmanaged($sql);
+        $statement->execute();
+
+        $values = [];
+        while ($row = $statement->fetchArray()) {
+            $language = LanguageFactory::getInstance()->getLanguageByCode($row['languageCode']);
+            if ($language === null) {
+                continue;
+            }
+
+            foreach (['title', 'description', 'metaDescription'] as $columnName) {
+                if ($row[$columnName] !== null) {
+                    $values[$row['boardID']][$columnName][$language->languageID] = $row[$columnName];
+                }
+            }
+        }
+
+        return $values;
     }
 
     /**
@@ -1742,16 +1811,24 @@ final class WBB4xExporter extends AbstractExporter
      */
     public function exportPolls($offset, $limit)
     {
-        $sql = "SELECT      *
-                FROM        wcf" . $this->dbNo . "_poll
-                WHERE       objectTypeID = ?
-                ORDER BY    pollID";
+        // Since 6.3, the question is stored in the `*_l10n` table.
+        if (Package::compareVersion($this->getPackageVersion('com.woltlab.wcf'), '6.3.0 Alpha 1', '>=')) {
+            $questionSelect = $this->getL10nSelect('wcf' . $this->dbNo . '_poll_l10n', 'question', 'pollID', 'poll');
+        } else {
+            $questionSelect = 'poll.question';
+        }
+
+        $sql = "SELECT      poll.*,
+                            {$questionSelect} AS question
+                FROM        wcf" . $this->dbNo . "_poll poll
+                WHERE       poll.objectTypeID = ?
+                ORDER BY    poll.pollID";
         $statement = $this->database->prepareUnmanaged($sql, $limit, $offset);
         $statement->execute([$this->getObjectTypeID('com.woltlab.wcf.poll', 'com.woltlab.wbb.post')]);
         while ($row = $statement->fetchArray()) {
             $data = [
                 'objectID' => $row['objectID'],
-                'question' => $row['question'],
+                'question' => $row['question'] ?? '',
                 'time' => $row['time'],
                 'endTime' => $row['endTime'],
                 'isChangeable' => $row['isChangeable'],
@@ -1797,14 +1874,22 @@ final class WBB4xExporter extends AbstractExporter
      */
     public function exportPollOptions($offset, $limit)
     {
-        $sql = "SELECT      *
-                FROM        wcf" . $this->dbNo . "_poll_option
-                WHERE       pollID IN (
+        // Since 6.3, the option value is stored in the `*_l10n` table.
+        if (Package::compareVersion($this->getPackageVersion('com.woltlab.wcf'), '6.3.0 Alpha 1', '>=')) {
+            $optionValueSelect = $this->getL10nSelect('wcf' . $this->dbNo . '_poll_option_l10n', 'optionValue', 'optionID', 'poll_option');
+        } else {
+            $optionValueSelect = 'poll_option.optionValue';
+        }
+
+        $sql = "SELECT      poll_option.*,
+                            {$optionValueSelect} AS optionValue
+                FROM        wcf" . $this->dbNo . "_poll_option poll_option
+                WHERE       poll_option.pollID IN (
                                 SELECT  pollID
                                 FROM    wcf" . $this->dbNo . "_poll
                                 WHERE   objectTypeID = ?
                             )
-                ORDER BY    optionID";
+                ORDER BY    poll_option.optionID";
         $statement = $this->database->prepareUnmanaged($sql, $limit, $offset);
         $statement->execute([
             $this->getObjectTypeID('com.woltlab.wcf.poll', 'com.woltlab.wbb.post'),
@@ -1812,7 +1897,7 @@ final class WBB4xExporter extends AbstractExporter
         while ($row = $statement->fetchArray()) {
             $data = [
                 'pollID' => $row['pollID'],
-                'optionValue' => $row['optionValue'],
+                'optionValue' => $row['optionValue'] ?? '',
                 'showOrder' => $row['showOrder'],
                 'votes' => $row['votes'],
             ];
@@ -1938,8 +2023,16 @@ final class WBB4xExporter extends AbstractExporter
 
         // get label groups
         $labelGroups = [];
-        $sql = "SELECT  *
-                FROM    wcf" . $this->dbNo . "_label_group";
+        // Since 6.3, the group name is stored in the `*_l10n` table.
+        if (Package::compareVersion($this->getPackageVersion('com.woltlab.wcf'), '6.3.0 Alpha 1', '>=')) {
+            $groupNameSelect = $this->getL10nSelect('wcf' . $this->dbNo . '_label_group_l10n', 'groupName', 'groupID', 'label_group');
+        } else {
+            $groupNameSelect = 'label_group.groupName';
+        }
+
+        $sql = "SELECT  label_group.*,
+                        {$groupNameSelect} AS groupName
+                FROM    wcf" . $this->dbNo . "_label_group label_group";
         $statement = $this->database->prepareUnmanaged($sql);
         $statement->execute();
         while ($row = $statement->fetchArray()) {
@@ -1969,7 +2062,7 @@ final class WBB4xExporter extends AbstractExporter
             foreach ($labelGroups as $labelGroup) {
                 // import label group
                 $data = [
-                    'groupName' => $labelGroup['groupName'],
+                    'groupName' => $labelGroup['groupName'] ?? '',
                     'groupDescription' => $labelGroup['groupDescription'] ?? '',
                 ];
 
@@ -2699,9 +2792,14 @@ final class WBB4xExporter extends AbstractExporter
         $statement = $this->database->prepareUnmanaged($sql);
         $statement->execute([$offset + 1, $offset + $limit]);
 
-        $imageIDs = $images = [];
+        $imageIDs = $images = $fileIDs = [];
         while ($row = $statement->fetchArray()) {
             $imageIDs[] = $row['imageID'];
+
+            // Since 6.3, the files are stored using the upload API.
+            if (isset($row['fileID'])) {
+                $fileIDs[$row['imageID']] = $row['fileID'];
+            }
 
             $images[$row['imageID']] = [
                 'tmpHash' => $row['tmpHash'],
@@ -2778,9 +2876,20 @@ final class WBB4xExporter extends AbstractExporter
             $categories[$row['imageID']][] = $row['categoryID'];
         }
 
+        $files = $this->getFileLocations(\array_values($fileIDs));
+
         foreach ($images as $imageID => $imageData) {
+            $file = $files[$fileIDs[$imageID] ?? 0] ?? null;
+            if ($file !== null) {
+                $fileLocation = $file['location'];
+                $imageData['filename'] = $file['filename'];
+                $imageData['fileExtension'] = \pathinfo($file['filename'], \PATHINFO_EXTENSION);
+            } else {
+                $fileLocation = $imageFilePath . '/userImages/' . \substr($imageData['fileHash'], 0, 2) . '/' . $imageID . '-' . $imageData['fileHash'] . '.' . $imageData['fileExtension'];
+            }
+
             $additionalData = [
-                'fileLocation' => $imageFilePath . '/userImages/' . \substr($imageData['fileHash'], 0, 2) . '/' . $imageID . '-' . $imageData['fileHash'] . '.' . $imageData['fileExtension'],
+                'fileLocation' => $fileLocation,
             ];
 
             if (isset($categories[$imageID])) {
@@ -2998,7 +3107,10 @@ final class WBB4xExporter extends AbstractExporter
         // get event
         $conditionBuilder = new PreparedStatementConditionBuilder();
         $conditionBuilder->add('event.eventID IN (?)', [$eventIDs]);
-        if ($sourceVersion52) {
+        // The legacy cover photos have been removed in 6.3.
+        $hasLegacyCoverPhotos = $sourceVersion52
+            && Package::compareVersion($this->getPackageVersion('com.woltlab.calendar'), '6.3.0 Alpha 1', '<');
+        if ($hasLegacyCoverPhotos) {
             $sql = "SELECT      event.*, language.languageCode, coverPhoto.fileExtension, coverPhoto.fileHash
                 FROM        calendar" . $this->dbNo . "_event event
                 LEFT JOIN   wcf" . $this->dbNo . "_language language
@@ -4355,6 +4467,10 @@ final class WBB4xExporter extends AbstractExporter
 
         // get media contents
         $contents = [];
+        // Since 6.3, the contents are stored in the `*_l10n` table.
+        $contentTable = Package::compareVersion($this->getPackageVersion('com.woltlab.wcf'), '6.3.0 Alpha 1', '>=')
+            ? 'media_l10n'
+            : 'media_content';
         $conditionBuilder = new PreparedStatementConditionBuilder();
         $conditionBuilder->add('media_content.mediaID IN (?)', [$mediaIDs]);
         $sql = "SELECT  media_content.*,
@@ -4363,7 +4479,7 @@ final class WBB4xExporter extends AbstractExporter
                             FROM    wcf" . $this->dbNo . "_language
                             WHERE   languageID = media_content.languageID
                         ) AS languageCode
-                FROM    wcf" . $this->dbNo . "_media_content media_content
+                FROM    wcf" . $this->dbNo . "_{$contentTable} media_content
                 " . $conditionBuilder;
         $statement = $this->database->prepareUnmanaged($sql);
         $statement->execute($conditionBuilder->getParameters());
@@ -4391,12 +4507,25 @@ final class WBB4xExporter extends AbstractExporter
                 ORDER BY    media.mediaID";
         $statement = $this->database->prepareUnmanaged($sql);
         $statement->execute($conditionBuilder->getParameters());
-        while ($row = $statement->fetchArray()) {
-            $fileLocation = $this->fileSystemPath . 'media_files/' . \substr($row['fileHash'], 0, 2) . '/' . $row['mediaID'] . '-' . $row['fileHash'];
+        $mediaRows = $statement->fetchAll(\PDO::FETCH_ASSOC);
+
+        // Since 6.3, the files are stored using the upload API. Media that has
+        // not been migrated yet has no `fileID` and uses the legacy storage.
+        $files = $this->getFileLocations(
+            \array_values(\array_filter(\array_column($mediaRows, 'fileID')))
+        );
+
+        foreach ($mediaRows as $row) {
+            if (isset($row['fileID'], $files[$row['fileID']])) {
+                ['location' => $fileLocation, 'filename' => $filename] = $files[$row['fileID']];
+            } else {
+                $fileLocation = $this->fileSystemPath . 'media_files/' . \substr($row['fileHash'], 0, 2) . '/' . $row['mediaID'] . '-' . $row['fileHash'];
+                $filename = $row['filename'];
+            }
 
             $data = [
                 'categoryID' => (!empty($row['categoryID']) ? $row['categoryID'] : null),
-                'filename' => $row['filename'],
+                'filename' => $filename,
                 'uploadTime' => $row['uploadTime'],
                 'userID' => $row['userID'],
                 'username' => $row['username'],
@@ -5235,6 +5364,28 @@ final class WBB4xExporter extends AbstractExporter
         }
 
         return $i18nValues;
+    }
+
+    /**
+     * Returns a subselect for a column of a `*_l10n` table that prefers the
+     * monolingual value, then the default language.
+     */
+    private function getL10nSelect(string $l10nTable, string $columnName, string $idColumn, string $tableAlias): string
+    {
+        return "(
+            SELECT      {$columnName}
+            FROM        {$l10nTable}
+            WHERE       {$idColumn} = {$tableAlias}.{$idColumn}
+                    AND {$columnName} IS NOT NULL
+            ORDER BY    languageID IS NOT NULL,
+                        languageID = (
+                            SELECT  languageID
+                            FROM    wcf{$this->dbNo}_language
+                            WHERE   isDefault = 1
+                        ) DESC,
+                        languageID
+            LIMIT       1
+        )";
     }
 
     /**
