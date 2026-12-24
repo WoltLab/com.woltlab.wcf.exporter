@@ -4,7 +4,8 @@
 	<category name="wcf.acp.dataImport">
 		<item name="wcf.acp.dataImport.exporter.com.woltlab.wcf.exporter.wbb2x"><![CDATA[Burning Board 2.3.x]]></item>
 		<item name="wcf.acp.dataImport.exporter.com.woltlab.wcf.exporter.wbb3x"><![CDATA[Burning Board 3.x, Lite 2.1.x]]></item>
-		<item name="wcf.acp.dataImport.exporter.com.woltlab.wcf.exporter.wbb4x"><![CDATA[Burning Board 4.x, WoltLab Suite Forum 5.x / 6.x]]></item>
+		<item name="wcf.acp.dataImport.exporter.com.woltlab.wcf.exporter.wbb4x"><![CDATA[Burning Board 4.x, WoltLab Suite Forum 5.x / 6.0 - 6.2]]></item>
+		<item name="wcf.acp.dataImport.exporter.com.woltlab.wcf.exporter.wbb63x"><![CDATA[WoltLab Suite Forum 6.3.x]]></item>
 		<item name="wcf.acp.dataImport.exporter.com.woltlab.wcf.exporter.kunena3x"><![CDATA[Kunena 3.0.x]]></item>
 		<item name="wcf.acp.dataImport.exporter.com.woltlab.wcf.exporter.mybb16x"><![CDATA[MyBB 1.8.x]]></item>
 		<item name="wcf.acp.dataImport.exporter.com.woltlab.wcf.exporter.smf2x"><![CDATA[Simple Machines Forum 2.x]]></item>
@@ -20,6 +21,7 @@
 		<item name="wcf.acp.dataImport.exporter.com.woltlab.wcf.exporter.nodeBB0xRedis"><![CDATA[NodeBB 0.6+ (Redis, experimental)]]></item>
 		<item name="wcf.acp.dataImport.exporter.com.woltlab.wcf.exporter.xobor"><![CDATA[Xobor]]></item>
 		<item name="wcf.acp.dataImport.exporter.com.woltlab.wcf.exporter.flarum1x"><![CDATA[Flarum 1.x (experimental)]]></item>
+		<item name="wcf.acp.dataImport.exporter.unsupportedVersion"><![CDATA[The data source uses version {$version}, which is not supported by this selection. Please select “{$exporter}” instead.]]></item>
 	</category>
 </import>
 </language>

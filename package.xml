@@ -32,5 +32,9 @@
 
 	<instructions type="update" fromversion="6.2.6">
 		<instruction type="file">files_update.tar</instruction>
+
+		<instruction type="language" />
+
+		<instruction type="objectType" />
 	</instructions>
 </package>

@@ -258,6 +258,19 @@ final class WBB4xExporter extends AbstractExporter
                 FROM    wcf" . $this->dbNo . "_user";
         $statement = $this->database->prepareUnmanaged($sql);
         $statement->execute();
+
+        $version = $this->getPackageVersion('com.woltlab.wcf');
+        if (Package::compareVersion($version, '6.3.0 dev 1', '>=')) {
+            throw new \RuntimeException(WCF::getLanguage()->getDynamicVariable(
+                'wcf.acp.dataImport.exporter.unsupportedVersion',
+                [
+                    'version' => $version,
+                    'exporter' => WCF::getLanguage()->get(
+                        'wcf.acp.dataImport.exporter.com.woltlab.wcf.exporter.wbb63x'
+                    ),
+                ]
+            ));
+        }
     }
 
     /**
@@ -568,7 +581,7 @@ final class WBB4xExporter extends AbstractExporter
                 $i18nData['groupName'] = $i18nValues[$groupData['groupName']];
             }
             if (isset($i18nValues[$groupData['groupDescription']])) {
-                $i18nData['groupName'] = $i18nValues[$groupData['groupDescription']];
+                $i18nData['groupDescription'] = $i18nValues[$groupData['groupDescription']];
             }
 
             ImportHandler::getInstance()
@@ -717,47 +730,21 @@ final class WBB4xExporter extends AbstractExporter
      */
     public function exportUserRanks($offset, $limit)
     {
-        // Since 6.3, the title is stored in the `*_l10n` table.
-        $hasL10n = Package::compareVersion($this->getPackageVersion('com.woltlab.wcf'), '6.3.0 Alpha 1', '>=');
-        if ($hasL10n) {
-            $columns = $this->getL10nSelect('wcf' . $this->dbNo . '_user_rank_l10n', 'rankTitle', 'rankID', 'user_rank') . " AS rankTitle,
-                            (
-                                SELECT  COUNT(*)
-                                FROM    wcf" . $this->dbNo . "_user_rank_l10n
-                                WHERE   rankID = user_rank.rankID
-                                    AND isPristine = 0
-                            ) AS modifiedTitles";
-        } else {
-            $columns = 'user_rank.rankTitle';
-        }
-
-        $sql = "SELECT      user_rank.*,
-                            {$columns}
-                FROM        wcf" . $this->dbNo . "_user_rank user_rank
-                ORDER BY    user_rank.rankID";
+        $sql = "SELECT      *
+                FROM        wcf" . $this->dbNo . "_user_rank
+                ORDER BY    rankID";
         $statement = $this->database->prepareUnmanaged($sql, $limit, $offset);
         $statement->execute();
         while ($row = $statement->fetchArray()) {
-            // The importer recognizes the unmodified default ranks by the name
-            // of their phrase and restores the title in all languages.
-            if (
-                $hasL10n
-                && $row['modifiedTitles'] === 0
-                && \preg_match('~^wcf\.user\.rank\.(administrator|moderator|user[0-5])$~', $row['l10nIdentifier'] ?? '')
-            ) {
-                $row['rankTitle'] = $row['l10nIdentifier'];
-            }
-
             $data = [
                 'groupID' => $row['groupID'],
                 'requiredPoints' => $row['requiredPoints'],
-                'rankTitle' => $row['rankTitle'] ?? '',
+                'rankTitle' => $row['rankTitle'],
                 'cssClassName' => $row['cssClassName'],
-                // Since 6.3, the image is stored as a file, but the importer
-                // only supports filenames relative to `images/rank/`.
-                'rankImage' => $row['rankImage'] ?? '',
+                'rankImage' => $row['rankImage'],
                 'repeatImage' => $row['repeatImage'],
                 'requiredGender' => $row['requiredGender'],
+                'hideTitle' => ($row['hideTitle'] ?? 0),
             ];
 
             ImportHandler::getInstance()
@@ -1031,43 +1018,29 @@ final class WBB4xExporter extends AbstractExporter
             $conditionBuilder->add('optionName NOT IN (?)', [$optionsNames]);
         }
 
-        // Since 6.3, the titles are stored in the `*_l10n` table and the user
-        // options use form options with a JSON-encoded configuration.
-        $hasFormOptions = Package::compareVersion($this->getPackageVersion('com.woltlab.wcf'), '6.3.0 Alpha 1', '>=');
-        if ($hasFormOptions) {
-            // Prefer the monolingual value, then the default language.
-            $l10nSelect = "
-                SELECT      %s
-                FROM        wcf" . $this->dbNo . "_user_option_l10n
-                WHERE       optionID = user_option.optionID
-                ORDER BY    languageID IS NOT NULL,
-                            languageID = (
-                                SELECT  languageID
-                                FROM    wcf" . $this->dbNo . "_language
-                                WHERE   isDefault = 1
-                            ) DESC,
-                            languageID
-                LIMIT       1";
-            $nameSelect = \sprintf($l10nSelect, 'title');
-            $descriptionSelect = \sprintf($l10nSelect, 'description');
-        } else {
-            $languageItemSelect = "
-                SELECT  languageItemValue
-                FROM    wcf" . $this->dbNo . "_language_item
-                WHERE   languageItem = CONCAT('wcf.user.option.', user_option.optionName%s)
-                    AND languageID = (
-                            SELECT  languageID
-                            FROM    wcf" . $this->dbNo . "_language
-                            WHERE   isDefault = 1
-                        )
-                LIMIT   1";
-            $nameSelect = \sprintf($languageItemSelect, '');
-            $descriptionSelect = \sprintf($languageItemSelect, ", '.description'");
-        }
-
         $sql = "SELECT  user_option.*,
-                        ({$nameSelect}) AS name,
-                        ({$descriptionSelect}) AS description
+                        (
+                            SELECT  languageItemValue
+                            FROM    wcf" . $this->dbNo . "_language_item
+                            WHERE   languageItem = CONCAT('wcf.user.option.', user_option.optionName)
+                                AND languageID = (
+                                        SELECT  languageID
+                                        FROM    wcf" . $this->dbNo . "_language
+                                        WHERE   isDefault = 1
+                                    )
+                            LIMIT   1
+                        ) AS name,
+                        (
+                            SELECT  languageItemValue
+                            FROM    wcf" . $this->dbNo . "_language_item
+                            WHERE   languageItem = CONCAT('wcf.user.option.', user_option.optionName, '.description')
+                                AND languageID = (
+                                        SELECT  languageID
+                                        FROM    wcf" . $this->dbNo . "_language
+                                        WHERE   isDefault = 1
+                                    )
+                            LIMIT   1
+                        ) AS description
                 FROM    wcf" . $this->dbNo . "_user_option user_option
                 " . $conditionBuilder;
         $statement = $this->database->prepareUnmanaged($sql);
@@ -1075,7 +1048,6 @@ final class WBB4xExporter extends AbstractExporter
         while ($row = $statement->fetchArray()) {
             if (!self::isSupportedUserOptionType($row['optionType'])) {
                 $row['optionType'] = 'textarea';
-                $row['configuration'] = '';
             }
 
             $labeledUrl = null;
@@ -1098,9 +1070,6 @@ final class WBB4xExporter extends AbstractExporter
                 'showOrder' => $row['showOrder'],
                 'labeledUrl' => $labeledUrl,
             ];
-            if ($hasFormOptions) {
-                $data['configuration'] = $this->getUserOptionConfiguration($row['configuration'] ?? '');
-            }
 
             ImportHandler::getInstance()
                 ->getImporter('com.woltlab.wcf.user.option')
@@ -1126,34 +1095,6 @@ final class WBB4xExporter extends AbstractExporter
             || isset(UserOption::LEGACY_OPTION_TYPES[$optionType])
             // `birthday` is stored as-is and uses the date form option.
             || $optionType === 'birthday';
-    }
-
-    /**
-     * Returns the configuration of a user option with monolingual labels for the
-     * select options, since the language ids of the imported system differ.
-     */
-    private function getUserOptionConfiguration(string $configuration): string
-    {
-        if ($configuration === '') {
-            return '';
-        }
-
-        $configuration = \json_decode($configuration, true, flags: \JSON_THROW_ON_ERROR);
-        if (isset($configuration['selectOptions'])) {
-            $defaultLanguageID = $this->getDefaultLanguageID();
-
-            $selectOptions = [];
-            foreach (\json_decode($configuration['selectOptions'], true, flags: \JSON_THROW_ON_ERROR) as $selectOption) {
-                $values = $selectOption['value'];
-                $value = $values[0] ?? $values[$defaultLanguageID] ?? \reset($values);
-                $selectOption['value'] = [0 => $value !== false ? (string)$value : ''];
-                $selectOptions[] = $selectOption;
-            }
-
-            $configuration['selectOptions'] = \json_encode($selectOptions, \JSON_THROW_ON_ERROR);
-        }
-
-        return \json_encode($configuration, \JSON_THROW_ON_ERROR);
     }
 
     /**
@@ -1316,7 +1257,7 @@ final class WBB4xExporter extends AbstractExporter
                 FROM    wcf" . $this->dbNo . "_conversation_label_to_object label_to_object,
                         wcf" . $this->dbNo . "_conversation_label label
                 " . $conditionBuilder;
-        $statement = $this->database->prepareUnmanaged($sql, $limit, $offset);
+        $statement = $this->database->prepareUnmanaged($sql);
         $statement->execute($conditionBuilder->getParameters());
         while ($row = $statement->fetchArray()) {
             $labels[$row['conversationID']][$row['userID']][] = $row['labelID'];
@@ -1390,28 +1331,17 @@ final class WBB4xExporter extends AbstractExporter
      */
     public function exportBoards($offset, $limit)
     {
-        // Since 6.3, the texts are stored in the `*_l10n` table.
-        $columns = '';
-        $l10nValues = [];
-        if (Package::compareVersion($this->getPackageVersion('com.woltlab.wbb'), '6.3.0 Alpha 1', '>=')) {
-            foreach (['title', 'description', 'metaDescription'] as $columnName) {
-                $columns .= ', ' . $this->getL10nSelect('wbb' . $this->dbNo . '_board_l10n', $columnName, 'boardID', 'board') . " AS {$columnName}";
-            }
-            $l10nValues = $this->getBoardL10nValues();
-        }
-
-        $sql = "SELECT      board.*{$columns}
-                FROM        wbb" . $this->dbNo . "_board board
-                ORDER BY    board.parentID, board.position";
+        $sql = "SELECT      *
+                FROM        wbb" . $this->dbNo . "_board
+                ORDER BY    parentID, position";
         $statement = $this->database->prepareUnmanaged($sql);
         $statement->execute();
         $i18nValues = [];
         while ($row = $statement->fetchArray()) {
-            $row['i18n'] = $l10nValues[$row['boardID']] ?? [];
             $row['title'] = $row['title'] ?? '';
             $row['description'] = $row['description'] ?? '';
 
-            $this->boardCache[$row['parentID']][] = $row;
+            $this->boardCache[$row['parentID'] ?? 0][] = $row;
 
             if (\str_starts_with($row['title'], 'wbb.board.board')) {
                 $i18nValues[] = $row['title'];
@@ -1425,6 +1355,7 @@ final class WBB4xExporter extends AbstractExporter
         if (!empty($i18nValues)) {
             foreach ($this->boardCache as &$boards) {
                 foreach ($boards as &$board) {
+                    $board['i18n'] = [];
                     if (isset($i18nValues[$board['title']])) {
                         $board['i18n']['title'] = $i18nValues[$board['title']];
                     }
@@ -1441,43 +1372,11 @@ final class WBB4xExporter extends AbstractExporter
     }
 
     /**
-     * Returns the values of multilingual boards by board id, column and the id
-     * of the matching language in this system.
-     *
-     * @return array<int, array<string, array<int, string>>>
-     */
-    private function getBoardL10nValues(): array
-    {
-        $sql = "SELECT      l10n.boardID, l10n.title, l10n.description, l10n.metaDescription, language.languageCode
-                FROM        wbb" . $this->dbNo . "_board_l10n l10n
-                INNER JOIN  wcf" . $this->dbNo . "_language language
-                ON          language.languageID = l10n.languageID";
-        $statement = $this->database->prepareUnmanaged($sql);
-        $statement->execute();
-
-        $values = [];
-        while ($row = $statement->fetchArray()) {
-            $language = LanguageFactory::getInstance()->getLanguageByCode($row['languageCode']);
-            if ($language === null) {
-                continue;
-            }
-
-            foreach (['title', 'description', 'metaDescription'] as $columnName) {
-                if ($row[$columnName] !== null) {
-                    $values[$row['boardID']][$columnName][$language->languageID] = $row[$columnName];
-                }
-            }
-        }
-
-        return $values;
-    }
-
-    /**
      * Exports the boards recursively.
      *
      * @param   integer     $parentID
      */
-    protected function exportBoardsRecursively($parentID = null)
+    protected function exportBoardsRecursively($parentID = 0)
     {
         if (!isset($this->boardCache[$parentID])) {
             return;
@@ -1811,24 +1710,16 @@ final class WBB4xExporter extends AbstractExporter
      */
     public function exportPolls($offset, $limit)
     {
-        // Since 6.3, the question is stored in the `*_l10n` table.
-        if (Package::compareVersion($this->getPackageVersion('com.woltlab.wcf'), '6.3.0 Alpha 1', '>=')) {
-            $questionSelect = $this->getL10nSelect('wcf' . $this->dbNo . '_poll_l10n', 'question', 'pollID', 'poll');
-        } else {
-            $questionSelect = 'poll.question';
-        }
-
-        $sql = "SELECT      poll.*,
-                            {$questionSelect} AS question
-                FROM        wcf" . $this->dbNo . "_poll poll
-                WHERE       poll.objectTypeID = ?
-                ORDER BY    poll.pollID";
+        $sql = "SELECT      *
+                FROM        wcf" . $this->dbNo . "_poll
+                WHERE       objectTypeID = ?
+                ORDER BY    pollID";
         $statement = $this->database->prepareUnmanaged($sql, $limit, $offset);
         $statement->execute([$this->getObjectTypeID('com.woltlab.wcf.poll', 'com.woltlab.wbb.post')]);
         while ($row = $statement->fetchArray()) {
             $data = [
                 'objectID' => $row['objectID'],
-                'question' => $row['question'] ?? '',
+                'question' => $row['question'],
                 'time' => $row['time'],
                 'endTime' => $row['endTime'],
                 'isChangeable' => $row['isChangeable'],
@@ -1874,22 +1765,14 @@ final class WBB4xExporter extends AbstractExporter
      */
     public function exportPollOptions($offset, $limit)
     {
-        // Since 6.3, the option value is stored in the `*_l10n` table.
-        if (Package::compareVersion($this->getPackageVersion('com.woltlab.wcf'), '6.3.0 Alpha 1', '>=')) {
-            $optionValueSelect = $this->getL10nSelect('wcf' . $this->dbNo . '_poll_option_l10n', 'optionValue', 'optionID', 'poll_option');
-        } else {
-            $optionValueSelect = 'poll_option.optionValue';
-        }
-
-        $sql = "SELECT      poll_option.*,
-                            {$optionValueSelect} AS optionValue
-                FROM        wcf" . $this->dbNo . "_poll_option poll_option
-                WHERE       poll_option.pollID IN (
+        $sql = "SELECT      *
+                FROM        wcf" . $this->dbNo . "_poll_option
+                WHERE       pollID IN (
                                 SELECT  pollID
                                 FROM    wcf" . $this->dbNo . "_poll
                                 WHERE   objectTypeID = ?
                             )
-                ORDER BY    poll_option.optionID";
+                ORDER BY    optionID";
         $statement = $this->database->prepareUnmanaged($sql, $limit, $offset);
         $statement->execute([
             $this->getObjectTypeID('com.woltlab.wcf.poll', 'com.woltlab.wbb.post'),
@@ -1897,7 +1780,7 @@ final class WBB4xExporter extends AbstractExporter
         while ($row = $statement->fetchArray()) {
             $data = [
                 'pollID' => $row['pollID'],
-                'optionValue' => $row['optionValue'] ?? '',
+                'optionValue' => $row['optionValue'],
                 'showOrder' => $row['showOrder'],
                 'votes' => $row['votes'],
             ];
@@ -2023,16 +1906,8 @@ final class WBB4xExporter extends AbstractExporter
 
         // get label groups
         $labelGroups = [];
-        // Since 6.3, the group name is stored in the `*_l10n` table.
-        if (Package::compareVersion($this->getPackageVersion('com.woltlab.wcf'), '6.3.0 Alpha 1', '>=')) {
-            $groupNameSelect = $this->getL10nSelect('wcf' . $this->dbNo . '_label_group_l10n', 'groupName', 'groupID', 'label_group');
-        } else {
-            $groupNameSelect = 'label_group.groupName';
-        }
-
-        $sql = "SELECT  label_group.*,
-                        {$groupNameSelect} AS groupName
-                FROM    wcf" . $this->dbNo . "_label_group label_group";
+        $sql = "SELECT  *
+                FROM    wcf" . $this->dbNo . "_label_group";
         $statement = $this->database->prepareUnmanaged($sql);
         $statement->execute();
         while ($row = $statement->fetchArray()) {
@@ -2049,10 +1924,16 @@ final class WBB4xExporter extends AbstractExporter
             $this->getObjectTypeID('com.woltlab.wcf.label.objectType', 'com.woltlab.wbb.board'),
         ]);
         while ($row = $statement->fetchArray()) {
+            // `LabelGroupImporter` does not map the ids of the objects
+            $boardID = ImportHandler::getInstance()->getNewID('com.woltlab.wbb.board', $row['objectID']);
+            if ($boardID === null) {
+                continue;
+            }
+
             if (!isset($boardIDs[$row['groupID']])) {
                 $boardIDs[$row['groupID']] = [];
             }
-            $boardIDs[$row['groupID']][] = $row['objectID'];
+            $boardIDs[$row['groupID']][] = $boardID;
         }
 
         if (!empty($labelGroups)) {
@@ -2062,7 +1943,7 @@ final class WBB4xExporter extends AbstractExporter
             foreach ($labelGroups as $labelGroup) {
                 // import label group
                 $data = [
-                    'groupName' => $labelGroup['groupName'] ?? '',
+                    'groupName' => $labelGroup['groupName'],
                     'groupDescription' => $labelGroup['groupDescription'] ?? '',
                 ];
 
@@ -2191,31 +2072,9 @@ final class WBB4xExporter extends AbstractExporter
      */
     public function exportSmilies($offset, $limit)
     {
-        // Since 6.3, the title is stored in the `*_l10n` table.
-        if (Package::compareVersion($this->getPackageVersion('com.woltlab.wcf'), '6.3.0 Alpha 1', '>=')) {
-            // Prefer the monolingual value, then the default language.
-            $titleSelect = "(
-                SELECT      smileyTitle
-                FROM        wcf" . $this->dbNo . "_smiley_l10n
-                WHERE       smileyID = smiley.smileyID
-                        AND smileyTitle IS NOT NULL
-                ORDER BY    languageID IS NOT NULL,
-                            languageID = (
-                                SELECT  languageID
-                                FROM    wcf" . $this->dbNo . "_language
-                                WHERE   isDefault = 1
-                            ) DESC,
-                            languageID
-                LIMIT       1
-            )";
-        } else {
-            $titleSelect = 'smiley.smileyTitle';
-        }
-
-        $sql = "SELECT      smiley.*,
-                            {$titleSelect} AS smileyTitle
-                FROM        wcf" . $this->dbNo . "_smiley smiley
-                ORDER BY    smiley.smileyID";
+        $sql = "SELECT      *
+                FROM        wcf" . $this->dbNo . "_smiley
+                ORDER BY    smileyID";
         $statement = $this->database->prepareUnmanaged($sql, $limit, $offset);
         $statement->execute();
         while ($row = $statement->fetchArray()) {
@@ -2223,7 +2082,7 @@ final class WBB4xExporter extends AbstractExporter
 
             $data = [
                 'categoryID' => $row['categoryID'],
-                'smileyTitle' => $row['smileyTitle'] ?? '',
+                'smileyTitle' => $row['smileyTitle'],
                 'smileyCode' => $row['smileyCode'],
                 'aliases' => $row['aliases'],
                 'showOrder' => $row['showOrder'],
@@ -2552,6 +2411,7 @@ final class WBB4xExporter extends AbstractExporter
                 'isDisabled' => $row['isDisabled'],
                 'isDeleted' => $row['isDeleted'],
                 'isPublished' => $row['isPublished'],
+                'isDraft' => $row['isDraft'] ?? 0,
                 'publicationDate' => $row['publicationDate'],
                 'ipAddress' => $row['ipAddress'],
                 'deleteTime' => $row['deleteTime'],
@@ -2792,14 +2652,9 @@ final class WBB4xExporter extends AbstractExporter
         $statement = $this->database->prepareUnmanaged($sql);
         $statement->execute([$offset + 1, $offset + $limit]);
 
-        $imageIDs = $images = $fileIDs = [];
+        $imageIDs = $images = [];
         while ($row = $statement->fetchArray()) {
             $imageIDs[] = $row['imageID'];
-
-            // Since 6.3, the files are stored using the upload API.
-            if (isset($row['fileID'])) {
-                $fileIDs[$row['imageID']] = $row['fileID'];
-            }
 
             $images[$row['imageID']] = [
                 'tmpHash' => $row['tmpHash'],
@@ -2876,20 +2731,9 @@ final class WBB4xExporter extends AbstractExporter
             $categories[$row['imageID']][] = $row['categoryID'];
         }
 
-        $files = $this->getFileLocations(\array_values($fileIDs));
-
         foreach ($images as $imageID => $imageData) {
-            $file = $files[$fileIDs[$imageID] ?? 0] ?? null;
-            if ($file !== null) {
-                $fileLocation = $file['location'];
-                $imageData['filename'] = $file['filename'];
-                $imageData['fileExtension'] = \pathinfo($file['filename'], \PATHINFO_EXTENSION);
-            } else {
-                $fileLocation = $imageFilePath . '/userImages/' . \substr($imageData['fileHash'], 0, 2) . '/' . $imageID . '-' . $imageData['fileHash'] . '.' . $imageData['fileExtension'];
-            }
-
             $additionalData = [
-                'fileLocation' => $fileLocation,
+                'fileLocation' => $imageFilePath . '/userImages/' . \substr($imageData['fileHash'], 0, 2) . '/' . $imageID . '-' . $imageData['fileHash'] . '.' . $imageData['fileExtension'],
             ];
 
             if (isset($categories[$imageID])) {
@@ -3107,10 +2951,7 @@ final class WBB4xExporter extends AbstractExporter
         // get event
         $conditionBuilder = new PreparedStatementConditionBuilder();
         $conditionBuilder->add('event.eventID IN (?)', [$eventIDs]);
-        // The legacy cover photos have been removed in 6.3.
-        $hasLegacyCoverPhotos = $sourceVersion52
-            && Package::compareVersion($this->getPackageVersion('com.woltlab.calendar'), '6.3.0 Alpha 1', '<');
-        if ($hasLegacyCoverPhotos) {
+        if ($sourceVersion52) {
             $sql = "SELECT      event.*, language.languageCode, coverPhoto.fileExtension, coverPhoto.fileHash
                 FROM        calendar" . $this->dbNo . "_event event
                 LEFT JOIN   wcf" . $this->dbNo . "_language language
@@ -3158,6 +2999,7 @@ final class WBB4xExporter extends AbstractExporter
                 'maxCompanions' => $row['maxCompanions'],
                 'participationIsChangeable' => $row['participationIsChangeable'],
                 'participationIsPublic' => $row['participationIsPublic'],
+                'inviteOnly' => $row['inviteOnly'] ?? 0,
                 ...$this->getEventDateData($row),
             ];
 
@@ -3523,17 +3365,6 @@ final class WBB4xExporter extends AbstractExporter
                 WHERE       language_item.languageItem = ?";
         $languageStatement = $this->database->prepareUnmanaged($sql);
 
-        // Since 6.3, the license text is stored in the `*_l10n` table, a
-        // `languageID` of `NULL` denotes a monolingual value.
-        $hasL10n = Package::compareVersion($this->getPackageVersion('com.woltlab.filebase'), '6.3.0 Alpha 1', '>=');
-        if ($hasL10n) {
-            $sql = "SELECT      l10n.languageID, l10n.text, language.languageCode
-                    FROM        filebase" . $this->dbNo . "_license_l10n l10n
-                    LEFT JOIN   wcf" . $this->dbNo . "_language language ON (language.languageID = l10n.languageID)
-                    WHERE       l10n.licenseID = ?";
-            $l10nStatement = $this->database->prepareUnmanaged($sql);
-        }
-
         while ($row = $statement->fetchArray()) {
             $additionalData = [];
             $data = [
@@ -3543,18 +3374,7 @@ final class WBB4xExporter extends AbstractExporter
             ];
             if (\version_compare($this->getPackageVersion('com.woltlab.filebase'), '5.2.0 Alpha 1', '>=')) {
                 // support licenseType `text`
-                if ($row['licenseType'] === License::LICENSE_TYPE_TEXT && $hasL10n) {
-                    $data['licenseType'] = License::LICENSE_TYPE_TEXT;
-
-                    $l10nStatement->execute([$row['licenseID']]);
-                    while ($l10nRow = $l10nStatement->fetchArray()) {
-                        if ($l10nRow['languageID'] === null) {
-                            $data['licenseText'] = $l10nRow['text'];
-                        } elseif ($l10nRow['languageCode'] !== null) {
-                            $additionalData['licenseText'][$l10nRow['languageCode']] = $l10nRow['text'];
-                        }
-                    }
-                } elseif ($row['licenseType'] === License::LICENSE_TYPE_TEXT) {
+                if ($row['licenseType'] === License::LICENSE_TYPE_TEXT) {
                     $data['licenseType'] = License::LICENSE_TYPE_TEXT;
                     $data['licenseText'] = $row['licenseText'];
 
@@ -4061,13 +3881,6 @@ final class WBB4xExporter extends AbstractExporter
      */
     public function countFilebaseFileAttachments()
     {
-        if ($this->hasFilebaseContentAttachments()) {
-            return $this->countFilebaseContentAttachments(
-                'com.woltlab.filebase.file.content',
-                'com.woltlab.filebase.file'
-            );
-        }
-
         return $this->countAttachments('com.woltlab.filebase.file');
     }
 
@@ -4079,18 +3892,6 @@ final class WBB4xExporter extends AbstractExporter
      */
     public function exportFilebaseFileAttachments($offset, $limit)
     {
-        if ($this->hasFilebaseContentAttachments()) {
-            $this->exportFilebaseContentAttachments(
-                'com.woltlab.filebase.file.content',
-                'com.woltlab.filebase.file',
-                'com.woltlab.filebase.file.attachment',
-                $offset,
-                $limit
-            );
-
-            return;
-        }
-
         $this->exportAttachments(
             'com.woltlab.filebase.file',
             'com.woltlab.filebase.file.attachment',
@@ -4104,13 +3905,6 @@ final class WBB4xExporter extends AbstractExporter
      */
     public function countFilebaseFileVersionAttachments()
     {
-        if ($this->hasFilebaseContentAttachments()) {
-            return $this->countFilebaseContentAttachments(
-                'com.woltlab.filebase.version.content',
-                'com.woltlab.filebase.version'
-            );
-        }
-
         return $this->countAttachments('com.woltlab.filebase.version');
     }
 
@@ -4122,182 +3916,12 @@ final class WBB4xExporter extends AbstractExporter
      */
     public function exportFilebaseFileVersionAttachments($offset, $limit)
     {
-        if ($this->hasFilebaseContentAttachments()) {
-            $this->exportFilebaseContentAttachments(
-                'com.woltlab.filebase.version.content',
-                'com.woltlab.filebase.version',
-                'com.woltlab.filebase.file.version.attachment',
-                $offset,
-                $limit
-            );
-
-            return;
-        }
-
         $this->exportAttachments(
             'com.woltlab.filebase.version',
             'com.woltlab.filebase.file.version.attachment',
             $offset,
             $limit
         );
-    }
-
-    /**
-     * Returns `true` if the attachments of the imported Filebase belong to the
-     * file and version contents.
-     *
-     * @since 6.3
-     */
-    private function hasFilebaseContentAttachments(): bool
-    {
-        return Package::compareVersion($this->getPackageVersion('com.woltlab.filebase'), '6.3.0 Alpha 1', '>=');
-    }
-
-    /**
-     * Counts the Filebase attachments that belong to a content and those that
-     * still belong to the file or version, because the attachment migration of
-     * Filebase 6.3 has not run in the imported system yet.
-     *
-     * @since 6.3
-     */
-    private function countFilebaseContentAttachments(string $contentObjectType, string $legacyObjectType): int
-    {
-        $sql = "SELECT  COUNT(*)
-                FROM    wcf" . $this->dbNo . "_attachment
-                WHERE   objectTypeID IN (?, ?)
-                    AND objectID IS NOT NULL
-                    AND fileID IS NOT NULL";
-        $statement = $this->database->prepareUnmanaged($sql);
-        $statement->execute([
-            $this->getObjectTypeID('com.woltlab.wcf.attachment.objectType', $contentObjectType),
-            $this->getObjectTypeID('com.woltlab.wcf.attachment.objectType', $legacyObjectType),
-        ]);
-
-        return $statement->fetchSingleColumn();
-    }
-
-    /**
-     * Exports the Filebase attachments counted by `countFilebaseContentAttachments()`.
-     * An attachment of a content is exported with the id of its file or version
-     * and the language code of the content.
-     *
-     * @param 'com.woltlab.filebase.file.content'|'com.woltlab.filebase.version.content' $contentObjectType
-     * @since 6.3
-     */
-    private function exportFilebaseContentAttachments(
-        string $contentObjectType,
-        string $legacyObjectType,
-        string $importer,
-        int $offset,
-        int $limit
-    ): void {
-        $contentObjectTypeID = $this->getObjectTypeID('com.woltlab.wcf.attachment.objectType', $contentObjectType);
-
-        $sql = "SELECT      attachmentID, objectTypeID, objectID, userID, downloads, lastDownloadTime, uploadTime, showOrder, fileID
-                FROM        wcf" . $this->dbNo . "_attachment
-                WHERE       objectTypeID IN (?, ?)
-                        AND objectID IS NOT NULL
-                        AND fileID IS NOT NULL
-                ORDER BY    attachmentID";
-        $statement = $this->database->prepareUnmanaged($sql, $limit, $offset);
-        $statement->execute([
-            $contentObjectTypeID,
-            $this->getObjectTypeID('com.woltlab.wcf.attachment.objectType', $legacyObjectType),
-        ]);
-        $attachments = $statement->fetchAll(\PDO::FETCH_ASSOC);
-        if ($attachments === []) {
-            return;
-        }
-
-        $contentIDs = [];
-        foreach ($attachments as $attachment) {
-            if ($attachment['objectTypeID'] === $contentObjectTypeID) {
-                $contentIDs[] = $attachment['objectID'];
-            }
-        }
-        $contents = $this->getFilebaseContents($contentObjectType, $contentIDs);
-        $files = $this->getFileLocations(\array_column($attachments, 'fileID'));
-
-        foreach ($attachments as $attachment) {
-            if (!isset($files[$attachment['fileID']])) {
-                continue;
-            }
-
-            $objectID = $attachment['objectID'];
-            $additionalData = [
-                'fileLocation' => $files[$attachment['fileID']]['location'],
-            ];
-            if ($attachment['objectTypeID'] === $contentObjectTypeID) {
-                $content = $contents[$attachment['objectID']] ?? null;
-                if ($content === null) {
-                    continue;
-                }
-
-                $objectID = $content['objectID'];
-                $additionalData['languageCode'] = $content['languageCode'];
-            }
-
-            $data = [
-                'objectID' => $objectID,
-                'userID' => $attachment['userID'] ?: null,
-                'filename' => $files[$attachment['fileID']]['filename'],
-                'downloads' => $attachment['downloads'],
-                'lastDownloadTime' => $attachment['lastDownloadTime'],
-                'uploadTime' => $attachment['uploadTime'],
-                'showOrder' => $attachment['showOrder'],
-            ];
-
-            ImportHandler::getInstance()
-                ->getImporter($importer)
-                ->import(
-                    $attachment['attachmentID'],
-                    $data,
-                    $additionalData
-                );
-        }
-    }
-
-    /**
-     * Returns the id of the file or version and the language code of each
-     * content, an empty string denotes a content without a language.
-     *
-     * @param 'com.woltlab.filebase.file.content'|'com.woltlab.filebase.version.content' $contentObjectType
-     * @param list<int> $contentIDs
-     * @return array<int, array{objectID: int, languageCode: string}>
-     * @since 6.3
-     */
-    private function getFilebaseContents(string $contentObjectType, array $contentIDs): array
-    {
-        if ($contentIDs === []) {
-            return [];
-        }
-
-        [$tableName, $contentIndexName, $objectIndexName] = match ($contentObjectType) {
-            'com.woltlab.filebase.file.content' => ['file_content', 'fileContentID', 'fileID'],
-            'com.woltlab.filebase.version.content' => ['file_version_content', 'versionContentID', 'versionID'],
-        };
-
-        $conditionBuilder = new PreparedStatementConditionBuilder();
-        $conditionBuilder->add("content.{$contentIndexName} IN (?)", [$contentIDs]);
-
-        $sql = "SELECT      content.{$contentIndexName} AS contentID, content.{$objectIndexName} AS objectID,
-                            language.languageCode
-                FROM        filebase" . $this->dbNo . "_{$tableName} content
-                LEFT JOIN   wcf" . $this->dbNo . "_language language
-                ON          language.languageID = content.languageID
-                " . $conditionBuilder;
-        $statement = $this->database->prepareUnmanaged($sql);
-        $statement->execute($conditionBuilder->getParameters());
-
-        $contents = [];
-        while ($row = $statement->fetchArray()) {
-            $contents[$row['contentID']] = [
-                'objectID' => $row['objectID'],
-                'languageCode' => $row['languageCode'] ?? '',
-            ];
-        }
-
-        return $contents;
     }
 
     /**
@@ -4467,10 +4091,6 @@ final class WBB4xExporter extends AbstractExporter
 
         // get media contents
         $contents = [];
-        // Since 6.3, the contents are stored in the `*_l10n` table.
-        $contentTable = Package::compareVersion($this->getPackageVersion('com.woltlab.wcf'), '6.3.0 Alpha 1', '>=')
-            ? 'media_l10n'
-            : 'media_content';
         $conditionBuilder = new PreparedStatementConditionBuilder();
         $conditionBuilder->add('media_content.mediaID IN (?)', [$mediaIDs]);
         $sql = "SELECT  media_content.*,
@@ -4479,7 +4099,7 @@ final class WBB4xExporter extends AbstractExporter
                             FROM    wcf" . $this->dbNo . "_language
                             WHERE   languageID = media_content.languageID
                         ) AS languageCode
-                FROM    wcf" . $this->dbNo . "_{$contentTable} media_content
+                FROM    wcf" . $this->dbNo . "_media_content media_content
                 " . $conditionBuilder;
         $statement = $this->database->prepareUnmanaged($sql);
         $statement->execute($conditionBuilder->getParameters());
@@ -4507,25 +4127,12 @@ final class WBB4xExporter extends AbstractExporter
                 ORDER BY    media.mediaID";
         $statement = $this->database->prepareUnmanaged($sql);
         $statement->execute($conditionBuilder->getParameters());
-        $mediaRows = $statement->fetchAll(\PDO::FETCH_ASSOC);
-
-        // Since 6.3, the files are stored using the upload API. Media that has
-        // not been migrated yet has no `fileID` and uses the legacy storage.
-        $files = $this->getFileLocations(
-            \array_values(\array_filter(\array_column($mediaRows, 'fileID')))
-        );
-
-        foreach ($mediaRows as $row) {
-            if (isset($row['fileID'], $files[$row['fileID']])) {
-                ['location' => $fileLocation, 'filename' => $filename] = $files[$row['fileID']];
-            } else {
-                $fileLocation = $this->fileSystemPath . 'media_files/' . \substr($row['fileHash'], 0, 2) . '/' . $row['mediaID'] . '-' . $row['fileHash'];
-                $filename = $row['filename'];
-            }
+        while ($row = $statement->fetchArray()) {
+            $fileLocation = $this->fileSystemPath . 'media_files/' . \substr($row['fileHash'], 0, 2) . '/' . $row['mediaID'] . '-' . $row['fileHash'];
 
             $data = [
                 'categoryID' => (!empty($row['categoryID']) ? $row['categoryID'] : null),
-                'filename' => $filename,
+                'filename' => $row['filename'],
                 'uploadTime' => $row['uploadTime'],
                 'userID' => $row['userID'],
                 'username' => $row['username'],
@@ -4640,13 +4247,13 @@ final class WBB4xExporter extends AbstractExporter
                 'metaDescription' => $row['metaDescription'] ?? '',
             ];
 
-            $contentIDs[$row['languageCode'] ?: 0] = $row['articleContentID'];
+            $contentIDs[$row['articleID']][$row['languageCode'] ?: 0] = $row['articleContentID'];
         }
 
-        $tags = $this->getTags('com.woltlab.wcf.article', \array_values($contentIDs));
+        $tags = $this->getTags('com.woltlab.wcf.article', \array_merge(...\array_map(\array_values(...), $contentIDs)));
         foreach ($contents as $articleID => $data) {
             foreach ($data as $languageCode => $articleContent) {
-                $contentID = $contentIDs[$languageCode];
+                $contentID = $contentIDs[$articleID][$languageCode];
                 $contents[$articleID][$languageCode]['tags'] = $tags[$contentID] ?? [];
             }
         }
@@ -4729,12 +4336,33 @@ final class WBB4xExporter extends AbstractExporter
      */
     public function exportArticleComments($offset, $limit)
     {
-        $this->exportComments(
-            'com.woltlab.wcf.articleComment',
-            'com.woltlab.wcf.article.comment',
-            $offset,
-            $limit
-        );
+        // The comments belong to an article content, but the importer expects the
+        // id of the article.
+        $sql = "SELECT      comment.*, article_content.articleID
+                FROM        wcf" . $this->dbNo . "_comment comment
+                INNER JOIN  wcf" . $this->dbNo . "_article_content article_content
+                ON          article_content.articleContentID = comment.objectID
+                WHERE       comment.objectTypeID = ?
+                ORDER BY    comment.commentID";
+        $statement = $this->database->prepareUnmanaged($sql, $limit, $offset);
+        $statement->execute([
+            $this->getObjectTypeID('com.woltlab.wcf.comment.commentableContent', 'com.woltlab.wcf.articleComment'),
+        ]);
+        while ($row = $statement->fetchArray()) {
+            $data = [
+                'objectID' => $row['articleID'],
+                'userID' => $row['userID'],
+                'username' => $row['username'],
+                'message' => $row['message'],
+                'time' => $row['time'],
+                'enableHtml' => $row['enableHtml'] ?? 0,
+                'isDisabled' => $row['isDisabled'] ?? 0,
+            ];
+
+            ImportHandler::getInstance()
+                ->getImporter('com.woltlab.wcf.article.comment')
+                ->import($row['commentID'], $data);
+        }
     }
 
     /**
@@ -5106,20 +4734,6 @@ final class WBB4xExporter extends AbstractExporter
     }
 
     /**
-     * Returns the id of the default language of the imported system.
-     */
-    private function getDefaultLanguageID(): int
-    {
-        $sql = "SELECT  languageID
-                FROM    wcf" . $this->dbNo . "_language
-                WHERE   isDefault = ?";
-        $statement = $this->database->prepareUnmanaged($sql, 1);
-        $statement->execute([1]);
-
-        return (int)$statement->fetchSingleColumn();
-    }
-
-    /**
      * Returns the version of a package in the imported system or `false` if the package is
      * not installed in the imported system.
      *
@@ -5364,28 +4978,6 @@ final class WBB4xExporter extends AbstractExporter
         }
 
         return $i18nValues;
-    }
-
-    /**
-     * Returns a subselect for a column of a `*_l10n` table that prefers the
-     * monolingual value, then the default language.
-     */
-    private function getL10nSelect(string $l10nTable, string $columnName, string $idColumn, string $tableAlias): string
-    {
-        return "(
-            SELECT      {$columnName}
-            FROM        {$l10nTable}
-            WHERE       {$idColumn} = {$tableAlias}.{$idColumn}
-                    AND {$columnName} IS NOT NULL
-            ORDER BY    languageID IS NOT NULL,
-                        languageID = (
-                            SELECT  languageID
-                            FROM    wcf{$this->dbNo}_language
-                            WHERE   isDefault = 1
-                        ) DESC,
-                        languageID
-            LIMIT       1
-        )";
     }
 
     /**
