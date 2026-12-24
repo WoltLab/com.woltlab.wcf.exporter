@@ -2098,9 +2098,31 @@ final class WBB4xExporter extends AbstractExporter
      */
     public function exportSmilies($offset, $limit)
     {
-        $sql = "SELECT      *
-                FROM        wcf" . $this->dbNo . "_smiley
-                ORDER BY    smileyID";
+        // Since 6.3, the title is stored in the `*_l10n` table.
+        if (Package::compareVersion($this->getPackageVersion('com.woltlab.wcf'), '6.3.0 Alpha 1', '>=')) {
+            // Prefer the monolingual value, then the default language.
+            $titleSelect = "(
+                SELECT      smileyTitle
+                FROM        wcf" . $this->dbNo . "_smiley_l10n
+                WHERE       smileyID = smiley.smileyID
+                        AND smileyTitle IS NOT NULL
+                ORDER BY    languageID IS NOT NULL,
+                            languageID = (
+                                SELECT  languageID
+                                FROM    wcf" . $this->dbNo . "_language
+                                WHERE   isDefault = 1
+                            ) DESC,
+                            languageID
+                LIMIT       1
+            )";
+        } else {
+            $titleSelect = 'smiley.smileyTitle';
+        }
+
+        $sql = "SELECT      smiley.*,
+                            {$titleSelect} AS smileyTitle
+                FROM        wcf" . $this->dbNo . "_smiley smiley
+                ORDER BY    smiley.smileyID";
         $statement = $this->database->prepareUnmanaged($sql, $limit, $offset);
         $statement->execute();
         while ($row = $statement->fetchArray()) {
@@ -2108,7 +2130,7 @@ final class WBB4xExporter extends AbstractExporter
 
             $data = [
                 'categoryID' => $row['categoryID'],
-                'smileyTitle' => $row['smileyTitle'],
+                'smileyTitle' => $row['smileyTitle'] ?? '',
                 'smileyCode' => $row['smileyCode'],
                 'aliases' => $row['aliases'],
                 'showOrder' => $row['showOrder'],
