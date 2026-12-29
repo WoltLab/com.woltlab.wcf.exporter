@@ -1763,7 +1763,7 @@ final class VB3or4xExporter extends AbstractExporter
     {
         $mapping = [
             'canViewBoard' => self::FORUMPERMISSIONS_CANVIEW,
-            'canEnter' => self::FORUMPERMISSIONS_CANVIEWTHREADS,
+            'canEnterBoard' => self::FORUMPERMISSIONS_CANVIEWTHREADS,
             'canReadThread' => self::FORUMPERMISSIONS_CANVIEWOTHERS,
             'canStartThread' => self::FORUMPERMISSIONS_CANPOSTNEW,
             'canReplyThread' => self::FORUMPERMISSIONS_CANREPLYOTHERS,
