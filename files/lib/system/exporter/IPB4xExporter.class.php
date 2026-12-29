@@ -369,7 +369,7 @@ final class IPB4xExporter extends AbstractExporter
                 'registrationDate' => $row['joined'],
                 'banned' => $row['temp_ban'] == -1 ? 1 : 0,
                 'registrationIpAddress' => UserUtil::convertIPv4To6($row['ip_address']),
-                'signature' => self::fixMessage($row['signature']),
+                'signature' => self::fixMessage($row['signature'] ?? ''),
                 'userTitle' => $row['member_title'] ?: '',
                 'lastActivityTime' => $row['last_activity'],
             ];
@@ -602,7 +602,7 @@ final class IPB4xExporter extends AbstractExporter
                 'objectID' => $row['status_member_id'],
                 'userID' => $row['status_author_id'],
                 'username' => $row['name'] ?: '',
-                'message' => self::fixMessage($row['status_content']),
+                'message' => self::fixMessage($row['status_content'] ?? ''),
                 'time' => $row['status_date'],
             ];
 
@@ -642,7 +642,7 @@ final class IPB4xExporter extends AbstractExporter
                 'time' => $row['reply_date'],
                 'userID' => $row['reply_member_id'],
                 'username' => $row['name'] ?: '',
-                'message' => self::fixMessage($row['reply_content']),
+                'message' => self::fixMessage($row['reply_content'] ?? ''),
             ];
 
             ImportHandler::getInstance()
@@ -763,7 +763,7 @@ final class IPB4xExporter extends AbstractExporter
                 'conversationID' => $row['msg_topic_id'],
                 'userID' => $row['msg_author_id'] ?: null,
                 'username' => $row['name'] ?: '',
-                'message' => self::fixMessage($row['msg_post']),
+                'message' => self::fixMessage($row['msg_post'] ?? ''),
                 'time' => $row['msg_date'],
             ];
 
@@ -1021,7 +1021,7 @@ final class IPB4xExporter extends AbstractExporter
                 'threadID' => $row['topic_id'],
                 'userID' => $row['author_id'],
                 'username' => $row['author_name'],
-                'message' => self::fixMessage($row['post']),
+                'message' => self::fixMessage($row['post'] ?? ''),
                 'time' => $row['post_date'],
                 'isDeleted' => ($row['queued'] == 3) ? 1 : 0,
                 'isDisabled' => ($row['queued'] != 0 && $row['queued'] != 3) ? 1 : 0,
@@ -1486,7 +1486,7 @@ final class IPB4xExporter extends AbstractExporter
                 'username' => $row['username'] ?: '',
                 'albumID' => $row['image_album_id'] ?: null,
                 'title' => $row['image_caption'],
-                'description' => self::fixMessage($row['image_description']),
+                'description' => self::fixMessage($row['image_description'] ?? ''),
                 'filename' => $row['image_file_name'],
                 'fileExtension' => \pathinfo($row['image_file_name'], \PATHINFO_EXTENSION),
                 'views' => $row['image_views'],
@@ -1539,7 +1539,7 @@ final class IPB4xExporter extends AbstractExporter
                 'objectID' => $row['comment_img_id'],
                 'userID' => $row['comment_author_id'] ?: null,
                 'username' => $row['comment_author_name'],
-                'message' => self::fixMessage($row['comment_text']),
+                'message' => self::fixMessage($row['comment_text'] ?? ''),
                 'time' => $row['comment_post_date'],
             ];
 
@@ -1745,7 +1745,7 @@ final class IPB4xExporter extends AbstractExporter
                 'userID' => $row['entry_author_id'],
                 'username' => $row['entry_author_name'],
                 'subject' => $row['entry_name'],
-                'message' => self::fixMessage($row['entry_content']),
+                'message' => self::fixMessage($row['entry_content'] ?? ''),
                 'time' => $row['entry_date'],
                 'comments' => $row['entry_num_comments'],
                 'views' => $row['entry_views'],
@@ -1808,7 +1808,7 @@ final class IPB4xExporter extends AbstractExporter
                 'objectID' => $row['comment_entry_id'],
                 'userID' => $row['comment_member_id'] ?: null,
                 'username' => $row['comment_member_name'],
-                'message' => self::fixMessage($row['comment_text']),
+                'message' => self::fixMessage($row['comment_text'] ?? ''),
                 'time' => $row['comment_date'],
             ];
 
@@ -2212,7 +2212,7 @@ final class IPB4xExporter extends AbstractExporter
                 'objectID' => $row['comment_database_id'] . '-' . $row['comment_record_id'],
                 'userID' => ($row['comment_is_anon'] ?? 0) ? null : ($row['comment_user'] ?: null),
                 'username' => $row['comment_author'] ?? '',
-                'message' => self::fixMessage($row['comment_post']),
+                'message' => self::fixMessage($row['comment_post'] ?? ''),
                 'time' => $row['comment_date'],
                 'isDisabled' => $row['comment_approved'] == 1 ? 0 : 1,
             ];
@@ -2270,7 +2270,7 @@ final class IPB4xExporter extends AbstractExporter
                 'userID' => $row['review_author'] ?: null,
                 'username' => $row['review_author_name'] ?? '',
                 'time' => $row['review_date'],
-                'message' => self::fixMessage($row['review_content']),
+                'message' => self::fixMessage($row['review_content'] ?? ''),
                 'rating' => $row['review_rating'],
             ];
 
@@ -2881,7 +2881,7 @@ final class IPB4xExporter extends AbstractExporter
         ]);
         $row = $this->languageStatement->fetchArray();
         if ($row !== false) {
-            return $row['word_custom'] ?: $row['word_default'];
+            return $row['word_custom'] ?: ($row['word_default'] ?? '');
         }
 
         return '';
