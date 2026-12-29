@@ -1885,7 +1885,8 @@ final class IPB4xExporter extends AbstractExporter
         foreach (\array_slice($this->getWsdbDatabases(), $offset, $limit, true) as $databaseID => $row) {
             $options = (int)$row['database_options'];
             $fixedFieldPerms = $row['database_fixed_field_perms'] ? @\json_decode($row['database_fixed_field_perms'], true) : [];
-            $displaySettings = $row['database_display_settings'] ? @\json_decode($row['database_display_settings'], true) : [];
+            // The column does not exist in all IPS 4 versions.
+            $displaySettings = isset($row['database_display_settings']) ? @\json_decode($row['database_display_settings'], true) : [];
 
             $data = [
                 'name' => $this->getLanguageVar('content_db', $databaseID) ?: $row['database_key'],
