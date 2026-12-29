@@ -30,6 +30,12 @@ use wcf\util\UserUtil;
  */
 final class XF2xExporter extends AbstractExporter
 {
+    // XenForo stores permissions that apply to everyone, such as the "Private node" option,
+    // with a user and group id of 0, which the ACL importer would discard.
+    private const GROUP_EVERYONE = -1;
+
+    private const GROUP_GUESTS = 1;
+
     protected static $knownProfileFields = ['facebook', 'twitter', 'occupation'];
 
     /**
@@ -301,6 +307,14 @@ final class XF2xExporter extends AbstractExporter
      */
     public function exportUserGroups($offset, $limit)
     {
+        // import everyone pseudogroup
+        ImportHandler::getInstance()
+            ->getImporter('com.woltlab.wcf.user.group')
+            ->import(self::GROUP_EVERYONE, [
+                'groupName' => 'Everyone',
+                'groupType' => UserGroup::EVERYONE,
+            ]);
+
         $sql = "SELECT      *
                 FROM        xf_user_group
                 ORDER BY    user_group_id";
@@ -315,7 +329,7 @@ final class XF2xExporter extends AbstractExporter
 
             $data = [
                 'groupName' => $row['title'],
-                'groupType' => UserGroup::OTHER,
+                'groupType' => $row['user_group_id'] === self::GROUP_GUESTS ? UserGroup::GUESTS : UserGroup::OTHER,
                 'userOnlineMarking' => $userOnlineMarking,
                 'priority' => $row['display_style_priority'],
             ];
@@ -1428,11 +1442,14 @@ final class XF2xExporter extends AbstractExporter
     {
         $sql = "SELECT  COUNT(*) AS count
                 FROM    xf_permission_entry_content
-                WHERE   permission_group_id = ?
+                WHERE   content_type = ?
                     AND permission_value <> ?
-                    AND content_type = ?";
+                    AND (
+                            permission_group_id = ?
+                         OR (permission_group_id = ? AND permission_id = ?)
+                    )";
         $statement = $this->database->prepareUnmanaged($sql);
-        $statement->execute(['forum', 'use_int', 'node']);
+        $statement->execute(['node', 'use_int', 'forum', 'general', 'viewNode']);
         $row = $statement->fetchArray();
 
         return $row['count'];
@@ -1465,17 +1482,21 @@ final class XF2xExporter extends AbstractExporter
             'viewAttachment' => ['canDownloadAttachment'],
             'viewContent' => ['canReadThread'],
             'viewDeleted' => ['canReadDeletedPost', 'canReadDeletedThread'],
+            'viewNode' => ['canViewBoard', 'canEnterBoard'],
             'votePoll' => ['canVotePoll'],
         ];
 
         $sql = "SELECT      *
                 FROM        xf_permission_entry_content
-                WHERE       permission_group_id = ?
+                WHERE       content_type = ?
                         AND permission_value <> ?
-                        AND content_type = ?
+                        AND (
+                                permission_group_id = ?
+                             OR (permission_group_id = ? AND permission_id = ?)
+                        )
                 ORDER BY    permission_entry_id";
         $statement = $this->database->prepareUnmanaged($sql, $limit, $offset);
-        $statement->execute(['forum', 'use_int', 'node']);
+        $statement->execute(['node', 'use_int', 'forum', 'general', 'viewNode']);
         while ($row = $statement->fetchArray()) {
             if (!isset($mapping[$row['permission_id']])) {
                 continue;
@@ -1483,7 +1504,7 @@ final class XF2xExporter extends AbstractExporter
 
             $data = [
                 'objectID' => $row['content_id'],
-                ($row['user_id'] ? 'userID' : 'groupID') => $row['user_id'] ?: $row['user_group_id'],
+                ($row['user_id'] ? 'userID' : 'groupID') => $row['user_id'] ?: $row['user_group_id'] ?: self::GROUP_EVERYONE,
                 'optionValue' => $row['permission_value'] == 'content_allow' ? 1 : 0,
             ];
 
